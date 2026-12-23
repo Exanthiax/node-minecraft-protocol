@@ -4,6 +4,7 @@ const mc = require('../')
 const Client = mc.Client
 const Server = mc.Server
 const net = require('net')
+const offline = process.env.MC_PACKET_OFFLINE === '1'
 const assert = require('power-assert')
 const getFieldInfo = require('protodef').utils.getFieldInfo
 const getField = require('protodef').utils.getField
@@ -58,7 +59,8 @@ const nbtValue = {
 function getFixedPacketPayload (version, packetName) {
   if (packetName === 'sync_entity_position' && version['>=']('26.3')) {
     // 26.3: the position is a PositionPath (linear | stepped) behind an anonymous switch
-    return { entityId: 7, positionType: 'linear', x: 1.5, y: 64, z: -3.25, yaw: 90, pitch: 10, onGround: true }
+    const headYaw = version['>=']('26.4') ? { headYaw: 45 } : {}
+    return { entityId: 7, positionType: 'linear', x: 1.5, y: 64, z: -3.25, yaw: 90, pitch: 10, ...headYaw, onGround: true }
   }
   if (packetName === 'teams') {
     if (version['>=']('1.21.6')) {
@@ -403,6 +405,7 @@ const values = {
     }]
   },
   optvarint: 1,
+  nullableVarInt: 1,
   chat_session: {
     uuid: '00112233-4455-6677-8899-aabbccddeeff',
     publicKey: {
@@ -427,6 +430,7 @@ const values = {
   },
   lpVec3: { x: 0, y: 0, z: 0 },
   entityDelta: { onGround: true, steps: [{ dX: 1, dY: -2, dZ: 3, ticks: 0 }] },
+  entityDeltaV2: { onGround: true, steps: [{ dX: 1, dY: -2, dZ: 3, ticks: 0 }] },
   ExplosionParticleEntry: {
     data: { // ExplosionParticleInfo
       particle: {
@@ -440,7 +444,7 @@ const values = {
   },
   DebugSubscriptionDataType: 0,
   DebugSubscriptionUpdate: {
-    type: 0
+    type: 'DedicatedServerTickTime'
   },
   DebugSubscriptionEvent: {
     type: 0
@@ -484,13 +488,14 @@ for (const supportedVersion of mc.supportedVersions) {
   describe('packets ' + supportedVersion + 'v', function () {
     let client, server, serverClient
     before(async function () {
-      PORT = await getPort()
-      server = new Server(version.minecraftVersion)
       if (mcData.supportFeature('mcDataHasEntityMetadata')) {
         values.entityMetadata[0].type = 'byte'
       } else {
         values.entityMetadata[0].type = 0
       }
+      if (offline) return
+      PORT = await getPort()
+      server = new Server(version.minecraftVersion)
       return new Promise((resolve) => {
         console.log(`Using port for tests: ${PORT}`)
         server.once('listening', function () {
@@ -505,13 +510,13 @@ for (const supportedVersion of mc.supportedVersions) {
       })
     })
     after(function (done) {
+      if (offline) return done()
       client.on('end', function () {
         server.on('close', done)
         server.close()
       })
       client.end()
     })
-    let packetInfo
     Object.keys(packets).filter(function (state) { return state !== 'types' })
       .forEach(function (state) {
         Object.keys(packets[state]).forEach(function (direction) {
@@ -520,16 +525,30 @@ for (const supportedVersion of mc.supportedVersions) {
               return packetName !== 'packet' && packetName.startsWith('packet_')
             })
             .forEach(function (packetName) {
-              packetInfo = packets[state][direction].types[packetName]
-              packetInfo = packetInfo || null
-              if (packetName.includes('bundle_delimiter')) return // not a real packet
-              if (['packet_set_projectile_power', 'packet_debug_sample_subscription'].includes(packetName)) return
+              const packetInfo = packets[state][direction].types[packetName]
+              if (!offline && ['packet_bundle_delimiter', 'packet_set_projectile_power', 'packet_debug_sample_subscription'].includes(packetName)) return
               it(state + ',' + (direction === 'toServer' ? 'Server' : 'Client') + 'Bound,' + packetName,
                 callTestPacket(mcData, packetName.substr(7), packetInfo, state, direction === 'toServer'))
             })
         })
       })
     function callTestPacket (mcData, packetName, packetInfo, state, toServer) {
+      if (offline) {
+        return function () {
+          const options = { state, version: mcData.version.minecraftVersion }
+          const ser = mc.createSerializer({ ...options, isServer: !toServer })
+          const params = getFixedPacketPayload(mcData.version, packetName) || (packetInfo === 'void' ? {} : getValue(packetInfo, {}))
+          const wire = ser.createPacketBuffer({ name: packetName, params })
+          for (const compiled of (mcData.version['>=']('26.4') ? [true, false] : [true])) {
+            const des = mc.createDeserializer({ ...options, isServer: toServer, compiled })
+            const result = des.parsePacketBuffer(Buffer.from(wire))
+            assert.strictEqual(result.metadata.size, wire.length)
+            assert.strictEqual(result.data.name, packetName)
+            const writer = mc.createSerializer({ ...options, isServer: !toServer, compiled })
+            assert.deepStrictEqual(writer.createPacketBuffer(result.data), wire)
+          }
+        }
+      }
       return function (done) {
         client.state = state
         serverClient.state = state

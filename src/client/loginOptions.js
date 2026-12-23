@@ -1,4 +1,15 @@
 function applyLoginOptions (client, options) {
+  try {
+    apply(client, options)
+    return true
+  } catch (err) {
+    client.emit('error', err)
+    client.end('loginOptions')
+    return false
+  }
+}
+
+function apply (client, options) {
   if (options & 1) {
     const streams = client.pendingEncryption
     if (!streams) throw new Error('Server requested encryption before exchanging keys')

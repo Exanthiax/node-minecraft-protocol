@@ -214,7 +214,10 @@ class Client extends EventEmitter {
   }
 
   setEncryptionStreams (cipher, decipher) {
-    if (this.cipher != null) throw new Error('Set encryption twice!')
+    if (this.cipher != null) {
+      this.emit('error', new Error('Set encryption twice!'))
+      return
+    }
     this.cipher = cipher
     this.cipher.on('error', (err) => this.emit('error', err))
     this.framer.unpipe(this.socket)

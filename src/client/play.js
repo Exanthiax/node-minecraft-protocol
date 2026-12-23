@@ -43,7 +43,7 @@ module.exports = function (client, options) {
 
     if (mcData.supportFeature('hasConfigurationState')) {
       client.write('login_acknowledged', {})
-      applyLoginOptions(client, packet.options)
+      if (!applyLoginOptions(client, packet.options)) return
       enterConfigState(onReady)
       // Server can tell client to re-enter config state
       client.on('start_configuration', () => enterConfigState())

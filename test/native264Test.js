@@ -129,3 +129,38 @@ describe('26.4v wire codecs', () => {
     assert.deepEqual(a.decipher.update(clientWire), plain)
   })
 })
+
+describe('login options out of order', () => {
+  function connect () {
+    const client = new EventEmitter()
+    client.version = '26.4'
+    client.write = () => {}
+    client.end = () => { client.ended = true }
+    client.on('error', err => { client.failure = err })
+    require('../src/client/play')(client, {})
+    return client
+  }
+
+  for (const [options, message] of [[1, /encryption/], [2, /compression/]]) {
+    it('reports option ' + options + ' and disconnects instead of throwing', () => {
+      const client = connect()
+      client.emit('apply_options', { options })
+      assert.match(client.failure.message, message)
+      assert.equal(client.ended, true)
+      const second = connect()
+      second.emit('success', { uuid: '00000000-0000-0000-0000-000000000000', username: 'a', options })
+      assert.match(second.failure.message, message)
+      assert.equal(second.ended, true)
+    })
+  }
+
+  it('reports a repeated encryption request instead of throwing', () => {
+    const Client = require('../src/client')
+    const client = new Client(false, '1.21.4')
+    client.cipher = {}
+    let failure
+    client.on('error', err => { failure = err })
+    client.setEncryption(Buffer.alloc(16))
+    assert.match(failure.message, /twice/)
+  })
+})
